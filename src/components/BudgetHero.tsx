@@ -22,7 +22,7 @@ interface BudgetHeroProps {
   isEditingBudget: boolean;
   onStartEditBudget: () => void;
   onCancelEditBudget: () => void;
-  onSaveBudget: (newBudget: number) => void;
+  onSaveBudget: (newBudget: number) => Promise<void> | void;
 }
 
 export function BudgetHero({
@@ -36,12 +36,14 @@ export function BudgetHero({
 }: BudgetHeroProps) {
   const [rawInput, setRawInput] = useState(String(summary.budget));
   const [error, setError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (isEditingBudget) {
       setRawInput(String(summary.budget));
       setError(null);
+      setIsSaving(false);
       requestAnimationFrame(() => {
         inputRef.current?.focus();
         inputRef.current?.select();
@@ -49,15 +51,22 @@ export function BudgetHero({
     }
   }, [isEditingBudget, summary.budget]);
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
     const result = validateBudgetInput(rawInput);
     if (!result.valid || result.value === undefined) {
       setError(result.error ?? 'Monto inválido.');
       return;
     }
     setError(null);
-    onSaveBudget(result.value);
+    setIsSaving(true);
+    try {
+      await onSaveBudget(result.value);
+    } catch {
+      setError('No pudimos guardar el presupuesto. Intenta de nuevo.');
+      setIsSaving(false);
+    }
   };
 
   const handleInputKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -190,14 +199,16 @@ export function BudgetHero({
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="submit"
-                className="rounded-xl bg-[#2B62F6] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#1D4ED8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2B62F6] whitespace-nowrap"
+                disabled={isSaving}
+                className="rounded-xl bg-[#2B62F6] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#1D4ED8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2B62F6] disabled:opacity-70 whitespace-nowrap"
               >
-                Guardar
+                {isSaving ? 'Guardando...' : 'Guardar'}
               </button>
               <button
                 type="button"
                 onClick={onCancelEditBudget}
-                className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+                disabled={isSaving}
+                className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-400 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
               >
                 Cancelar
               </button>

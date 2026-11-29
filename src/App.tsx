@@ -1,13 +1,36 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Moon, Plus, Sun, Wallet } from 'lucide-react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { CheckCircle2, Moon, Plus, Sun, User as UserIcon, Wallet } from 'lucide-react';
+import { AccountModal } from './components/AccountModal';
+import { AssistantPanel } from './components/AssistantPanel';
+import { AuthScreen } from './components/AuthScreen';
 import { BudgetHero } from './components/BudgetHero';
+import { BudgetOnboardingScreen } from './components/BudgetOnboardingScreen';
 import { DailyExpensesChart } from './components/DailyExpensesChart';
+import { DeleteAccountModal } from './components/DeleteAccountModal';
 import { DeleteConfirmModal } from './components/DeleteConfirmModal';
 import { ExpenseDetailModal } from './components/ExpenseDetailView';
 import { MovementsModal } from './components/MovementsView';
 import { NewExpenseModal } from './components/NewExpenseView';
 import { RecentExpensesList } from './components/RecentExpensesList';
-import { MONTH_DATASETS } from './data/mockExpenses';
+import { auth } from './firebase';
+import {
+  completeFirstTimeOnboarding,
+  createExpenseRecord,
+  deleteEntireAccountDataAndUser,
+  deleteExpenseRecord,
+  saveMonthlyBudget,
+  subscribeToUserBudgets,
+  subscribeToUserExpenses,
+  subscribeToUserProfile,
+  updateExpenseRecord,
+  type UserProfileRecord,
+} from './services/walletStore';
+import {
+  buildRecentMonthDatasets,
+  normalizeDisplayName,
+  resolveTargetMonthKey,
+} from './utils/authHelpers';
 import {
   aggregateDailyExpenses,
   calculateBudgetSummary,
@@ -46,36 +69,29 @@ function getInitialDetailTarget(): { id: string; fromHistory: boolean } | null {
   return null;
 }
 
-function buildInitialExpensesByMonth(): Record<string, Expense[]> {
-  const map: Record<string, Expense[]> = {};
-  for (const ds of MONTH_DATASETS) {
-    map[ds.key] = [...ds.expenses];
-  }
-  return map;
-}
-
-function buildInitialBudgetsByMonth(): Record<string, number> {
-  const map: Record<string, number> = {};
-  for (const ds of MONTH_DATASETS) {
-    map[ds.key] = ds.defaultBudget;
-  }
-  return map;
-}
-
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
-  const [selectedMonthKey, setSelectedMonthKey] = useState<string>(MONTH_DATASETS[0].key);
-  const [expensesByMonth, setExpensesByMonth] = useState<Record<string, Expense[]>>(
-    buildInitialExpensesByMonth
-  );
-  const [budgetsByMonth, setBudgetsByMonth] = useState<Record<string, number>>(
-    buildInitialBudgetsByMonth
-  );
+
+  // Authentication & per-user Firestore state
+  const [authReady, setAuthReady] = useState(false);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  const [userProfile, setUserProfile] = useState<UserProfileRecord | null>(null);
+  const [budgetsByMonth, setBudgetsByMonth] = useState<Record<string, number>>({});
+  const [budgetDocKeys, setBudgetDocKeys] = useState<Set<string>>(() => new Set());
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [fatalError, setFatalError] = useState<Error | null>(null);
+  const [accountDeletedNotice, setAccountDeletedNotice] = useState(false);
+
+  // Month descriptors anchored to current local date
+  const monthDatasets = useMemo(() => buildRecentMonthDatasets(), []);
+  const [selectedMonthKey, setSelectedMonthKey] = useState<string>(monthDatasets[0].key);
+
+  // Dashboard & modal UI state
   const [isEditingBudget, setIsEditingBudget] = useState(false);
   const [highlightedDay, setHighlightedDay] = useState<number | null>(null);
   const [statusNotice, setStatusNotice] = useState<StatusNotice | null>(null);
 
-  // Modal states rendered over the Dashboard
   const [expenseFormModal, setExpenseFormModal] = useState<{
     mode: 'create' | 'edit';
     expense?: Expense;
@@ -90,6 +106,12 @@ export default function App() {
     id: string;
     fromHistory: boolean;
   } | null>(getInitialDetailTarget);
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
+  const [isDeleteAccountOpen, setIsDeleteAccountOpen] = useState(false);
+
+  if (fatalError) {
+    throw fatalError;
+  }
 
   useEffect(() => {
     const isDark = theme === 'dark';
@@ -102,21 +124,97 @@ export default function App() {
     }
   }, [theme]);
 
+  // Listen for Firebase Auth state changes
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setCurrentUser(user);
+      setAuthReady(true);
+
+      // Always reset user-scoped state cleanly on sign-out or account switch
+      setProfileLoaded(false);
+      setUserProfile(null);
+      setBudgetsByMonth({});
+      setBudgetDocKeys(new Set());
+      setExpenses([]);
+      setIsEditingBudget(false);
+      setHighlightedDay(null);
+      setStatusNotice(null);
+      setExpenseFormModal(null);
+      setDeleteTarget(null);
+      setIsHistoryOpen(false);
+      setDetailTarget(getInitialDetailTarget());
+      setIsAccountModalOpen(false);
+      setIsDeleteAccountOpen(false);
+      setSelectedMonthKey(monthDatasets[0].key);
+    });
+
+    return () => unsubscribe();
+  }, [monthDatasets]);
+
+  // Subscribe to Firestore user profile, budgets, and expenses ONLY when authenticated
+  useEffect(() => {
+    if (!authReady || !currentUser) {
+      return;
+    }
+
+    const uid = currentUser.uid;
+    const handleStoreError = (err: unknown) => {
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    };
+
+    const unsubProfile = subscribeToUserProfile(
+      uid,
+      (profile) => {
+        setUserProfile(profile);
+        setProfileLoaded(true);
+      },
+      handleStoreError
+    );
+
+    const unsubBudgets = subscribeToUserBudgets(
+      uid,
+      (budgetsMap, keys) => {
+        setBudgetsByMonth(budgetsMap);
+        setBudgetDocKeys(keys);
+      },
+      handleStoreError
+    );
+
+    const unsubExpenses = subscribeToUserExpenses(
+      uid,
+      (items) => {
+        setExpenses(items);
+      },
+      handleStoreError
+    );
+
+    return () => {
+      unsubProfile();
+      unsubBudgets();
+      unsubExpenses();
+    };
+  }, [authReady, currentUser]);
+
   const activeDataset = useMemo(
     () =>
-      MONTH_DATASETS.find((m) => m.key === selectedMonthKey) ?? MONTH_DATASETS[0],
-    [selectedMonthKey]
+      monthDatasets.find((m) => m.key === selectedMonthKey) ?? monthDatasets[0],
+    [monthDatasets, selectedMonthKey]
   );
 
-  const isCurrentMonth = activeDataset.key === MONTH_DATASETS[0].key;
+  const isCurrentMonth = activeDataset.key === monthDatasets[0].key;
   const activeReferenceDate = `${activeDataset.year}-${String(
     activeDataset.monthIndex + 1
   ).padStart(2, '0')}-${String(activeDataset.currentDay).padStart(2, '0')}`;
 
   const referenceIsoDate = isCurrentMonth ? activeReferenceDate : undefined;
 
-  const activeExpenses = expensesByMonth[activeDataset.key] ?? [];
-  const activeBudget = budgetsByMonth[activeDataset.key] ?? activeDataset.defaultBudget;
+  const activeExpenses = useMemo(
+    () => expenses.filter((exp) => exp.date.slice(0, 7) === activeDataset.key),
+    [expenses, activeDataset.key]
+  );
+
+  const activeBudget =
+    budgetsByMonth[activeDataset.key] ?? userProfile?.defaultMonthlyBudget ?? 0;
 
   const summary = useMemo(
     () => calculateBudgetSummary(activeBudget, activeExpenses),
@@ -157,12 +255,8 @@ export default function App() {
 
   const selectedExpense = useMemo(() => {
     if (!detailTarget) return null;
-    for (const list of Object.values(expensesByMonth)) {
-      const match = list.find((item) => item.id === detailTarget.id);
-      if (match) return match;
-    }
-    return null;
-  }, [detailTarget, expensesByMonth]);
+    return expenses.find((item) => item.id === detailTarget.id) ?? null;
+  }, [detailTarget, expenses]);
 
   const handleToggleTheme = () => {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
@@ -175,12 +269,28 @@ export default function App() {
     setStatusNotice(null);
   };
 
-  const handleSaveBudget = (newBudget: number) => {
-    setBudgetsByMonth((prev) => ({
-      ...prev,
-      [activeDataset.key]: newBudget,
-    }));
+  const handleCompleteOnboarding = async (monthlyBudget: number) => {
+    if (!currentUser) return;
+    await completeFirstTimeOnboarding({
+      user: currentUser,
+      monthlyBudget,
+      initialMonthKey: monthDatasets[0].key,
+    });
+  };
+
+  const handleSaveBudget = async (newBudget: number) => {
+    if (!currentUser) return;
     setIsEditingBudget(false);
+    try {
+      await saveMonthlyBudget({
+        uid: currentUser.uid,
+        monthKey: activeDataset.key,
+        amount: newBudget,
+        hasExistingBudgetDoc: budgetDocKeys.has(activeDataset.key),
+      });
+    } catch (error) {
+      setFatalError(error instanceof Error ? error : new Error(String(error)));
+    }
   };
 
   const handleOpenNewExpense = () => {
@@ -207,65 +317,54 @@ export default function App() {
     }
   };
 
-  const handleSaveExpense = (
+  const handleSaveExpense = async (
     draft: Omit<Expense, 'id'>,
     existingId?: string
   ) => {
-    const monthKey = draft.date.slice(0, 7);
-    const targetMonthKey = MONTH_DATASETS.some((ds) => ds.key === monthKey)
-      ? monthKey
-      : activeDataset.key;
+    if (!currentUser) return;
+    const targetMonthKey = resolveTargetMonthKey(
+      draft.date,
+      monthDatasets,
+      activeDataset.key
+    );
 
     if (existingId) {
-      let preservedCreatedAt: number | undefined;
-      for (const list of Object.values(expensesByMonth)) {
-        const found = list.find((item) => item.id === existingId);
-        if (found) {
-          preservedCreatedAt = found.createdAt;
-          break;
-        }
-      }
-
-      const updatedExpense: Expense = {
-        ...draft,
-        id: existingId,
-        createdAt: preservedCreatedAt ?? Date.now(),
-      };
-
-      setExpensesByMonth((prev) => {
-        const next: Record<string, Expense[]> = {};
-        for (const [key, list] of Object.entries(prev)) {
-          next[key] = list.filter((item) => item.id !== existingId);
-        }
-        next[targetMonthKey] = [updatedExpense, ...(next[targetMonthKey] ?? [])];
-        return next;
-      });
-
       const returnTo = expenseFormModal?.returnTo;
-      setSelectedMonthKey(targetMonthKey);
-      setStatusNotice({ type: 'updated', expense: updatedExpense });
-      setExpenseFormModal(null);
-      if (returnTo === 'history') {
-        setIsHistoryOpen(true);
+      try {
+        await updateExpenseRecord({
+          uid: currentUser.uid,
+          expenseId: existingId,
+          draft,
+        });
+        setSelectedMonthKey(targetMonthKey);
+        setStatusNotice({
+          type: 'updated',
+          expense: { ...draft, id: existingId },
+        });
+        setExpenseFormModal(null);
+        if (returnTo === 'history') {
+          setIsHistoryOpen(true);
+        }
+      } catch (error) {
+        setFatalError(error instanceof Error ? error : new Error(String(error)));
       }
       return;
     }
 
-    const now = Date.now();
-    const newExpense: Expense = {
-      ...draft,
-      id: `exp-${now}`,
-      createdAt: now,
-    };
-
-    setExpensesByMonth((prev) => ({
-      ...prev,
-      [targetMonthKey]: [newExpense, ...(prev[targetMonthKey] ?? [])],
-    }));
-
-    setSelectedMonthKey(targetMonthKey);
-    setStatusNotice({ type: 'created', expense: newExpense });
-    setExpenseFormModal(null);
+    try {
+      const createdId = await createExpenseRecord({
+        uid: currentUser.uid,
+        draft,
+      });
+      setSelectedMonthKey(targetMonthKey);
+      setStatusNotice({
+        type: 'created',
+        expense: { ...draft, id: createdId },
+      });
+      setExpenseFormModal(null);
+    } catch (error) {
+      setFatalError(error instanceof Error ? error : new Error(String(error)));
+    }
   };
 
   const handleRequestDeleteExpense = (
@@ -286,26 +385,28 @@ export default function App() {
     }
   };
 
-  const handleConfirmDelete = (expense: Expense) => {
+  const handleConfirmDelete = async (expense: Expense) => {
+    if (!currentUser) return;
     const returnTo = deleteTarget?.returnTo;
     const reopenHistoryAfterDetail = detailTarget?.fromHistory ?? false;
 
-    setExpensesByMonth((prev) => {
-      const next: Record<string, Expense[]> = {};
-      for (const [key, list] of Object.entries(prev)) {
-        next[key] = list.filter((item) => item.id !== expense.id);
+    try {
+      await deleteExpenseRecord({
+        uid: currentUser.uid,
+        expenseId: expense.id,
+      });
+
+      setDeleteTarget(null);
+      if (detailTarget?.id === expense.id) {
+        setDetailTarget(null);
       }
-      return next;
-    });
+      setStatusNotice({ type: 'deleted', expense });
 
-    setDeleteTarget(null);
-    if (detailTarget?.id === expense.id) {
-      setDetailTarget(null);
-    }
-    setStatusNotice({ type: 'deleted', expense });
-
-    if (returnTo === 'history' || (returnTo === 'detail' && reopenHistoryAfterDetail)) {
-      setIsHistoryOpen(true);
+      if (returnTo === 'history' || (returnTo === 'detail' && reopenHistoryAfterDetail)) {
+        setIsHistoryOpen(true);
+      }
+    } catch (error) {
+      setFatalError(error instanceof Error ? error : new Error(String(error)));
     }
   };
 
@@ -324,6 +425,75 @@ export default function App() {
     }
   };
 
+  const handleSignOut = async () => {
+    setIsAccountModalOpen(false);
+    await signOut(auth);
+  };
+
+  const handleConfirmDeleteAccount = async (passwordForReauth?: string) => {
+    if (!currentUser) return;
+    await deleteEntireAccountDataAndUser({
+      user: currentUser,
+      passwordForReauth,
+    });
+    setIsDeleteAccountOpen(false);
+    setIsAccountModalOpen(false);
+    setAccountDeletedNotice(true);
+  };
+
+  const handleAssistantExpenseRegistered = (expense: Expense) => {
+    setExpenses((prev) =>
+      prev.some((item) => item.id === expense.id) ? prev : [expense, ...prev]
+    );
+    const targetMonthKey = resolveTargetMonthKey(
+      expense.date,
+      monthDatasets,
+      activeDataset.key
+    );
+    setSelectedMonthKey(targetMonthKey);
+    setStatusNotice({ type: 'created', expense });
+  };
+
+  // 1. Auth or initial profile loading skeleton
+  if (!authReady || (currentUser && !profileLoaded)) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F4F7FE] px-4 text-slate-700 dark:bg-[#0B1120] dark:text-slate-300">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <span className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[#2B62F6] text-white shadow-[0_6px_16px_rgba(43,98,246,0.28)]">
+            <Wallet className="h-6 w-6 animate-pulse" aria-hidden="true" />
+          </span>
+          <p className="font-display text-sm font-semibold">Cargando tu billetera...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // 2. Unauthenticated: Login / Sign up with Email+Password or Google
+  if (!currentUser) {
+    return (
+      <AuthScreen
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        accountDeletedNotice={accountDeletedNotice}
+        onDismissNotice={() => setAccountDeletedNotice(false)}
+      />
+    );
+  }
+
+  // 3. First-time user onboarding: Ask for monthly budget before starting from zero
+  if (!userProfile || !userProfile.onboardingCompleted) {
+    return (
+      <BudgetOnboardingScreen
+        userEmail={currentUser.email ?? ''}
+        monthLabel={monthDatasets[0].label}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        onConfirmBudget={handleCompleteOnboarding}
+        onSignOut={handleSignOut}
+      />
+    );
+  }
+
   const noticeText = statusNotice
     ? statusNotice.type === 'created'
       ? `Gasto registrado: ${statusNotice.expense.title} (-${formatCurrency(statusNotice.expense.amount)})`
@@ -332,9 +502,14 @@ export default function App() {
         : `Gasto eliminado: ${statusNotice.expense.title} (-${formatCurrency(statusNotice.expense.amount)})`
     : '';
 
+  const accountShortLabel = normalizeDisplayName(
+    userProfile.displayName || currentUser.displayName,
+    currentUser.email
+  );
+
   return (
     <div className="min-h-screen bg-[#F4F7FE] text-[#0F172A] transition-colors dark:bg-[#0B1120] dark:text-slate-100">
-      {/* Clean Single-Row Top Bar: Brand — Month Selector — Theme + Primary CTA */}
+      {/* Clean Single-Row Top Bar: Brand — Month Selector — Theme + Account + Primary CTA */}
       <header className="border-b border-slate-200/70 bg-white dark:border-slate-800 dark:bg-[#111827]">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-3 sm:flex-nowrap sm:gap-6 sm:px-8 sm:py-4">
           {/* Brand Wordmark */}
@@ -353,7 +528,7 @@ export default function App() {
             aria-label="Meses disponibles"
             className="order-3 flex w-full items-center justify-center gap-1 rounded-xl bg-[#F4F7FE] p-1 dark:bg-[#1E293B] sm:order-2 sm:w-auto"
           >
-            {[...MONTH_DATASETS].reverse().map((dataset) => {
+            {[...monthDatasets].reverse().map((dataset) => {
               const isActive = dataset.key === activeDataset.key;
               const fullMonth = dataset.label.split(' ')[0];
               const shortMonth = fullMonth.slice(0, 3);
@@ -377,7 +552,7 @@ export default function App() {
             })}
           </div>
 
-          {/* Theme Switch + Primary Action */}
+          {/* Theme Switch + Account + Primary Action */}
           <div className="order-2 flex items-center gap-2 shrink-0 sm:order-3">
             <button
               type="button"
@@ -395,6 +570,19 @@ export default function App() {
               ) : (
                 <Moon className="h-4 w-4" aria-hidden="true" />
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsAccountModalOpen(true)}
+              data-testid="account-menu-button"
+              aria-label={`Cuenta de ${accountShortLabel}`}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-[#F4F7FE] px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-200/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2B62F6] dark:border-slate-700 dark:bg-[#1E293B] dark:text-slate-200 dark:hover:bg-slate-700 sm:h-10 sm:px-3 sm:text-sm"
+            >
+              <UserIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="hidden max-w-[110px] truncate md:inline">
+                {accountShortLabel}
+              </span>
             </button>
 
             <button
@@ -564,7 +752,7 @@ export default function App() {
         />
       )}
 
-      {/* Modal: Confirmación de eliminación */}
+      {/* Modal: Confirmación de eliminación de gasto */}
       {deleteTarget && (
         <DeleteConfirmModal
           expense={deleteTarget.expense}
@@ -573,6 +761,40 @@ export default function App() {
           onConfirmDelete={handleConfirmDelete}
         />
       )}
+
+      {/* Modal: Cuenta (cerrar sesión y eliminar cuenta) */}
+      {isAccountModalOpen && !isDeleteAccountOpen && (
+        <AccountModal
+          user={currentUser}
+          onClose={() => setIsAccountModalOpen(false)}
+          onSignOut={handleSignOut}
+          onRequestDeleteAccount={() => {
+            setIsAccountModalOpen(false);
+            setIsDeleteAccountOpen(true);
+          }}
+        />
+      )}
+
+      {/* Modal: Confirmación explícita para eliminar cuenta y sus datos */}
+      {isDeleteAccountOpen && (
+        <DeleteAccountModal
+          user={currentUser}
+          expenseCount={expenses.length}
+          onCancel={() => {
+            setIsDeleteAccountOpen(false);
+            setIsAccountModalOpen(true);
+          }}
+          onConfirmDeleteAccount={handleConfirmDeleteAccount}
+        />
+      )}
+
+      {/* Botón ASISTENTE y panel compacto flotante sobre el Dashboard */}
+      <AssistantPanel
+        user={currentUser}
+        profileDisplayName={userProfile.displayName}
+        selectedMonthKey={activeDataset.key}
+        onExpenseRegistered={handleAssistantExpenseRegistered}
+      />
     </div>
   );
 }

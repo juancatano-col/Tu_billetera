@@ -14,7 +14,10 @@ interface NewExpenseModalProps {
   monthLabel: string;
   initialExpense?: Expense | null;
   onClose: () => void;
-  onSaveExpense: (expense: Omit<Expense, 'id'>, existingId?: string) => void;
+  onSaveExpense: (
+    expense: Omit<Expense, 'id'>,
+    existingId?: string
+  ) => Promise<void> | void;
 }
 
 const CATEGORY_LIST = Object.values(CATEGORIES);
@@ -42,7 +45,9 @@ export function NewExpenseModal({
     title?: string;
     category?: string;
     date?: string;
+    submit?: string;
   }>({});
+  const [isSaving, setIsSaving] = useState(false);
 
   const amountInputRef = useRef<HTMLInputElement>(null);
 
@@ -55,8 +60,10 @@ export function NewExpenseModal({
     });
   }, [isEditing]);
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
+
     const result = validateExpenseInput({
       amountRaw,
       title,
@@ -69,15 +76,25 @@ export function NewExpenseModal({
       return;
     }
 
-    onSaveExpense(
-      {
-        amount: result.parsedAmount,
-        category,
-        title: title.trim(),
-        date,
-      },
-      initialExpense?.id
-    );
+    setIsSaving(true);
+    setErrors({});
+    try {
+      await onSaveExpense(
+        {
+          amount: result.parsedAmount,
+          category,
+          title: title.trim(),
+          date,
+          createdAt: initialExpense?.createdAt,
+        },
+        initialExpense?.id
+      );
+    } catch {
+      setErrors({
+        submit: 'No pudimos guardar el gasto en la base de datos. Intenta de nuevo.',
+      });
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -240,21 +257,38 @@ export function NewExpenseModal({
           )}
         </div>
 
+        {errors.submit && (
+          <p
+            role="alert"
+            className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm font-medium text-red-700 dark:border-red-900/70 dark:bg-red-950/60 dark:text-red-300"
+          >
+            {errors.submit}
+          </p>
+        )}
+
         {/* Actions */}
         <div className="flex flex-col-reverse gap-2.5 pt-2 sm:flex-row sm:justify-end">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            disabled={isSaving}
+            className="rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-slate-400 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           >
             Cancelar
           </button>
           <button
             type="submit"
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#2B62F6] px-6 py-2.5 text-sm font-semibold text-white shadow-[0_6px_16px_rgba(43,98,246,0.24)] transition-colors hover:bg-[#1D4ED8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2B62F6]"
+            disabled={isSaving}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#2B62F6] px-6 py-2.5 text-sm font-semibold text-white shadow-[0_6px_16px_rgba(43,98,246,0.24)] transition-colors hover:bg-[#1D4ED8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2B62F6] disabled:opacity-70"
           >
             <Check className="h-4 w-4" aria-hidden="true" />
-            <span>{isEditing ? 'Guardar cambios' : 'Guardar gasto'}</span>
+            <span>
+              {isSaving
+                ? 'Guardando...'
+                : isEditing
+                  ? 'Guardar cambios'
+                  : 'Guardar gasto'}
+            </span>
           </button>
         </div>
       </form>

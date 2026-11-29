@@ -10,6 +10,8 @@ import {
   formatExpenseDate,
   formatFullSpanishDate,
   getLatestExpenses,
+  groupExpensesByMonth,
+  resolveMonthKey,
   validateBudgetInput,
   validateExpenseInput,
   type Expense,
@@ -160,6 +162,35 @@ test('validateExpenseInput validates amount, title, category, and date', () => {
   });
   assert.equal(valid.valid, true);
   assert.equal(valid.parsedAmount, 45);
+});
+
+test('validateExpenseInput enforces 80-character title limit matching schema', () => {
+  const overLimit = validateExpenseInput({
+    amountRaw: '50',
+    title: 'a'.repeat(81),
+    category: 'compras',
+    date: '2026-11-28',
+  });
+  assert.equal(overLimit.valid, false);
+  assert.ok(overLimit.errors.title);
+});
+
+test('resolveMonthKey and groupExpensesByMonth organize Firestore expenses by month', () => {
+  const known = ['2026-11', '2026-10', '2026-09'];
+  assert.equal(resolveMonthKey('2026-10-12', known, '2026-11'), '2026-10');
+  assert.equal(resolveMonthKey('2025-01-05', known, '2026-11'), '2026-11');
+
+  const grouped = groupExpensesByMonth(
+    [
+      { id: '1', title: 'Café', amount: 10, category: 'alimentacion', date: '2026-11-28', monthKey: '2026-11' },
+      { id: '2', title: 'Bus', amount: 5, category: 'transporte', date: '2026-10-14' },
+    ],
+    known,
+    '2026-11'
+  );
+  assert.equal(grouped['2026-11'].length, 1);
+  assert.equal(grouped['2026-10'].length, 1);
+  assert.equal(grouped['2026-09'].length, 0);
 });
 
 test('validateBudgetInput rejects empty, zero, and non-numeric values', () => {

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import {
   CATEGORIES,
@@ -12,7 +13,7 @@ interface DeleteConfirmModalProps {
   expense: Expense;
   referenceIsoDate?: string;
   onCancel: () => void;
-  onConfirmDelete: (expense: Expense) => void;
+  onConfirmDelete: (expense: Expense) => Promise<void> | void;
 }
 
 export function DeleteConfirmModal({
@@ -22,6 +23,20 @@ export function DeleteConfirmModal({
   onConfirmDelete,
 }: DeleteConfirmModalProps) {
   const category = CATEGORIES[expense.category];
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const handleConfirm = async () => {
+    if (isDeleting) return;
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      await onConfirmDelete(expense);
+    } catch {
+      setDeleteError('No pudimos eliminar el gasto. Intenta de nuevo.');
+      setIsDeleting(false);
+    }
+  };
 
   return (
     <Modal
@@ -63,22 +78,33 @@ export function DeleteConfirmModal({
           ¿Seguro que deseas eliminar este gasto de tu billetera? No podrás deshacer esta acción.
         </p>
 
+        {deleteError && (
+          <p
+            role="alert"
+            className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm font-medium text-red-700 dark:border-red-900/70 dark:bg-red-950/60 dark:text-red-300"
+          >
+            {deleteError}
+          </p>
+        )}
+
         <div className="flex flex-col-reverse gap-2.5 pt-1 sm:flex-row sm:justify-end">
           <button
             type="button"
             onClick={onCancel}
-            className="rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            disabled={isDeleting}
+            className="rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-slate-400 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           >
             Cancelar
           </button>
           <button
             type="button"
-            onClick={() => onConfirmDelete(expense)}
+            onClick={handleConfirm}
+            disabled={isDeleting}
             data-testid="confirm-delete-button"
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-red-600 px-5 py-2.5 text-sm font-semibold text-white shadow-[0_6px_16px_rgba(220,38,38,0.22)] transition-colors hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 dark:bg-red-600 dark:hover:bg-red-500"
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-red-600 px-5 py-2.5 text-sm font-semibold text-white shadow-[0_6px_16px_rgba(220,38,38,0.22)] transition-colors hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 disabled:opacity-70 dark:bg-red-600 dark:hover:bg-red-500"
           >
             <Trash2 className="h-4 w-4" aria-hidden="true" />
-            <span>Eliminar gasto</span>
+            <span>{isDeleting ? 'Eliminando...' : 'Eliminar gasto'}</span>
           </button>
         </div>
       </div>

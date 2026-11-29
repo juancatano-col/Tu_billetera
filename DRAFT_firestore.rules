@@ -1,0 +1,222 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidMonthKey(monthKey) {
+      return monthKey is string && monthKey.size() == 7 && monthKey.matches('^\\d{4}-\\d{2}$');
+    }
+
+    function isValidExpenseDate(dateStr) {
+      return dateStr is string && dateStr.size() == 10 && dateStr.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidCategory(category) {
+      return category is string && category in [
+        'alimentacion',
+        'transporte',
+        'hogar',
+        'ocio',
+        'salud',
+        'compras'
+      ];
+    }
+
+    function isValidBudgetAmount(amount) {
+      return amount is int && amount >= 1 && amount <= 100000000;
+    }
+
+    function isValidExpenseAmount(amount) {
+      return amount is int && amount >= 1 && amount <= 100000000;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid',
+        'email',
+        'displayName',
+        'defaultMonthlyBudget',
+        'onboardingCompleted',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid',
+        'email',
+        'displayName',
+        'defaultMonthlyBudget',
+        'onboardingCompleted',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.uid is string
+      && data.uid == request.auth.uid
+      && data.uid == userId
+      && data.email is string
+      && data.email.size() <= 320
+      && data.displayName is string
+      && data.displayName.size() <= 120
+      && isValidBudgetAmount(data.defaultMonthlyBudget)
+      && data.onboardingCompleted is bool
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidMonthlyBudget(data, userId, monthKey) {
+      return data.keys().hasAll(['uid', 'monthKey', 'amount', 'updatedAt'])
+      && data.keys().hasOnly(['uid', 'monthKey', 'amount', 'updatedAt'])
+      && data.uid is string
+      && data.uid == request.auth.uid
+      && data.uid == userId
+      && data.monthKey is string
+      && data.monthKey == monthKey
+      && isValidMonthKey(data.monthKey)
+      && isValidBudgetAmount(data.amount)
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidExpense(data, userId) {
+      return data.keys().hasAll([
+        'uid',
+        'title',
+        'amount',
+        'category',
+        'date',
+        'monthKey',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid',
+        'title',
+        'amount',
+        'category',
+        'date',
+        'monthKey',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.uid is string
+      && data.uid == request.auth.uid
+      && data.uid == userId
+      && data.title is string
+      && data.title.size() >= 1
+      && data.title.size() <= 160
+      && isValidExpenseAmount(data.amount)
+      && isValidCategory(data.category)
+      && isValidExpenseDate(data.date)
+      && isValidMonthKey(data.monthKey)
+      && data.date[0:7] == data.monthKey
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['defaultMonthlyBudget', 'onboardingCompleted', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt'])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /budgets/{monthKey} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidMonthKey(monthKey)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if isOwner(userId)
+          && isValidId(userId)
+          && resource.data.uid == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidMonthKey(monthKey)
+          && isValidMonthlyBudget(incoming(), userId, monthKey)
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidMonthKey(monthKey)
+          && isValidMonthlyBudget(incoming(), userId, monthKey)
+          && incoming().uid == existing().uid
+          && incoming().monthKey == existing().monthKey
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'updatedAt'])
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidMonthKey(monthKey);
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(expenseId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if isOwner(userId)
+          && isValidId(userId)
+          && resource.data.uid == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(expenseId)
+          && isValidExpense(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(expenseId)
+          && isValidExpense(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'amount', 'category', 'date', 'monthKey', 'updatedAt'])
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(expenseId);
+      }
+    }
+  }
+}

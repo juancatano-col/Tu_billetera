@@ -12,6 +12,7 @@ export interface Expense {
   amount: number;
   category: CategoryId;
   date: string; // YYYY-MM-DD
+  monthKey?: string; // YYYY-MM
   createdAt?: number;
 }
 
@@ -376,8 +377,11 @@ export function validateExpenseInput(input: {
     errors.amount = 'Ingresa un monto menor a $100,000,000.';
   }
 
-  if (!input.title.trim()) {
+  const trimmedTitle = input.title.trim();
+  if (!trimmedTitle) {
     errors.title = 'Escribe una descripción breve (ej. Almuerzo, Taxi).';
+  } else if (trimmedTitle.length > 80) {
+    errors.title = 'La descripción debe tener máximo 80 caracteres.';
   }
 
   if (!input.category) {
@@ -394,6 +398,39 @@ export function validateExpenseInput(input: {
     errors,
     parsedAmount: valid ? Math.round(parsedAmount) : undefined,
   };
+}
+
+export function resolveMonthKey(
+  date: string,
+  knownMonthKeys: string[],
+  fallbackMonthKey: string
+): string {
+  const derived = /^\d{4}-\d{2}-\d{2}$/.test(date) ? date.slice(0, 7) : '';
+  return knownMonthKeys.includes(derived) ? derived : fallbackMonthKey;
+}
+
+export function groupExpensesByMonth(
+  expenses: Expense[],
+  knownMonthKeys: string[],
+  fallbackMonthKey: string
+): Record<string, Expense[]> {
+  const grouped: Record<string, Expense[]> = {};
+  for (const key of knownMonthKeys) {
+    grouped[key] = [];
+  }
+
+  for (const expense of expenses) {
+    const key =
+      expense.monthKey && knownMonthKeys.includes(expense.monthKey)
+        ? expense.monthKey
+        : resolveMonthKey(expense.date, knownMonthKeys, fallbackMonthKey);
+    if (!grouped[key]) {
+      grouped[key] = [];
+    }
+    grouped[key].push(expense);
+  }
+
+  return grouped;
 }
 
 export function validateBudgetInput(rawValue: string): {
