@@ -1,0 +1,6 @@
+{
+  "name": "Tu billetera",
+  "description": "Dashboard claro y directo para definir tu presupuesto mensual, visualizar tus gastos diarios y saber al instante cuánto saldo disponible te queda.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
