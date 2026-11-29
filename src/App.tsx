@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { CheckCircle2, Moon, Plus, Sun, User as UserIcon, Wallet } from 'lucide-react';
 import { AccountModal } from './components/AccountModal';
@@ -29,6 +29,7 @@ import {
 import {
   buildRecentMonthDatasets,
   normalizeDisplayName,
+  resolveAppScreen,
   resolveTargetMonthKey,
 } from './utils/authHelpers';
 import {
@@ -108,6 +109,8 @@ export default function App() {
   } | null>(getInitialDetailTarget);
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
   const [isDeleteAccountOpen, setIsDeleteAccountOpen] = useState(false);
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const isDeletingAccountRef = useRef(false);
 
   if (fatalError) {
     throw fatalError;
@@ -159,12 +162,14 @@ export default function App() {
 
     const uid = currentUser.uid;
     const handleStoreError = (err: unknown) => {
+      if (isDeletingAccountRef.current) return;
       setFatalError(err instanceof Error ? err : new Error(String(err)));
     };
 
     const unsubProfile = subscribeToUserProfile(
       uid,
       (profile) => {
+        if (isDeletingAccountRef.current) return;
         setUserProfile(profile);
         setProfileLoaded(true);
       },
@@ -174,6 +179,7 @@ export default function App() {
     const unsubBudgets = subscribeToUserBudgets(
       uid,
       (budgetsMap, keys) => {
+        if (isDeletingAccountRef.current) return;
         setBudgetsByMonth(budgetsMap);
         setBudgetDocKeys(keys);
       },
@@ -183,6 +189,7 @@ export default function App() {
     const unsubExpenses = subscribeToUserExpenses(
       uid,
       (items) => {
+        if (isDeletingAccountRef.current) return;
         setExpenses(items);
       },
       handleStoreError
@@ -432,13 +439,30 @@ export default function App() {
 
   const handleConfirmDeleteAccount = async (passwordForReauth?: string) => {
     if (!currentUser) return;
-    await deleteEntireAccountDataAndUser({
-      user: currentUser,
-      passwordForReauth,
-    });
-    setIsDeleteAccountOpen(false);
-    setIsAccountModalOpen(false);
-    setAccountDeletedNotice(true);
+    isDeletingAccountRef.current = true;
+    setIsDeletingAccount(true);
+    try {
+      await deleteEntireAccountDataAndUser({
+        user: currentUser,
+        passwordForReauth,
+      });
+      try {
+        window.localStorage.removeItem('tu-billetera-theme');
+      } catch {
+        // Ignore storage cleanup errors
+      }
+      setExpenses([]);
+      setBudgetsByMonth({});
+      setBudgetDocKeys(new Set());
+      setUserProfile(null);
+      setIsDeleteAccountOpen(false);
+      setIsAccountModalOpen(false);
+      setCurrentUser(null);
+      setAccountDeletedNotice(true);
+    } finally {
+      isDeletingAccountRef.current = false;
+      setIsDeletingAccount(false);
+    }
   };
 
   const handleAssistantExpenseRegistered = (expense: Expense) => {
@@ -454,8 +478,33 @@ export default function App() {
     setStatusNotice({ type: 'created', expense });
   };
 
+  const screenView = resolveAppScreen({
+    authReady,
+    isDeletingAccount,
+    hasUser: Boolean(currentUser),
+    profileLoaded,
+    hasProfile: Boolean(userProfile),
+    onboardingCompleted: Boolean(userProfile?.onboardingCompleted),
+  });
+
+  // 0. Finalizing account deletion & forced Firebase Auth logout before redirecting to Login
+  if (screenView === 'deleting') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F4F7FE] px-4 text-slate-700 dark:bg-[#0B1120] dark:text-slate-300">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <span className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-red-600 text-white shadow-[0_6px_16px_rgba(220,38,38,0.28)]">
+            <Wallet className="h-6 w-6 animate-pulse" aria-hidden="true" />
+          </span>
+          <p className="font-display text-sm font-semibold">
+            Eliminando cuenta y cerrando sesión...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   // 1. Auth or initial profile loading skeleton
-  if (!authReady || (currentUser && !profileLoaded)) {
+  if (screenView === 'loading') {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F4F7FE] px-4 text-slate-700 dark:bg-[#0B1120] dark:text-slate-300">
         <div className="flex flex-col items-center gap-3 text-center">
@@ -469,7 +518,7 @@ export default function App() {
   }
 
   // 2. Unauthenticated: Login / Sign up with Email+Password or Google
-  if (!currentUser) {
+  if (screenView === 'auth' || !currentUser) {
     return (
       <AuthScreen
         theme={theme}
@@ -480,8 +529,8 @@ export default function App() {
     );
   }
 
-  // 3. First-time user onboarding: Ask for monthly budget before starting from zero
-  if (!userProfile || !userProfile.onboardingCompleted) {
+  // 3. First-time user onboarding: Ask for monthly budget before starting from zero (never during deletion)
+  if (screenView === 'onboarding' || !userProfile) {
     return (
       <BudgetOnboardingScreen
         userEmail={currentUser.email ?? ''}
@@ -576,7 +625,8 @@ export default function App() {
               type="button"
               onClick={() => setIsAccountModalOpen(true)}
               data-testid="account-menu-button"
-              aria-label={`Cuenta de ${accountShortLabel}`}
+              title="Configuración de cuenta"
+              aria-label={`Configuración de cuenta de ${accountShortLabel}`}
               className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-[#F4F7FE] px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-200/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2B62F6] dark:border-slate-700 dark:bg-[#1E293B] dark:text-slate-200 dark:hover:bg-slate-700 sm:h-10 sm:px-3 sm:text-sm"
             >
               <UserIcon className="h-4 w-4 shrink-0" aria-hidden="true" />

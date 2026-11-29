@@ -64,6 +64,7 @@ async function requireFirebaseAuth(
 
 async function startServer(): Promise<void> {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '10mb' }));
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
     if (
@@ -78,6 +79,10 @@ async function startServer(): Promise<void> {
       return;
     }
     next(err);
+  });
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true });
   });
 
   app.post(
@@ -174,9 +179,25 @@ async function startServer(): Promise<void> {
           res.status(503).json({ error: error.message });
           return;
         }
-        const message =
-          error instanceof Error ? error.message : 'No pudimos consultar al asistente en este momento.';
-        console.error('Assistant chat error:', message);
+        const rawMessage =
+          error instanceof Error ? error.message : 'Error desconocido en el asistente.';
+        console.error('Assistant chat error:', rawMessage);
+
+        if (/API_KEY_INVALID|PERMISSION_DENIED|API key not valid/i.test(rawMessage)) {
+          res.status(503).json({
+            error:
+              'La clave GEMINI_API_KEY configurada en el servidor no es válida o no tiene permisos. Verifica Settings > Secrets.',
+          });
+          return;
+        }
+        if (/RESOURCE_EXHAUSTED|429|quota/i.test(rawMessage)) {
+          res.status(429).json({
+            error:
+              'Se alcanzó temporalmente el límite de consultas de Gemini. Intenta nuevamente en unos segundos.',
+          });
+          return;
+        }
+
         res.status(500).json({
           error:
             'No fue posible procesar tu solicitud en este momento. Verifica tu conexión o intenta de nuevo.',
@@ -239,6 +260,10 @@ async function startServer(): Promise<void> {
       res.json({ cancelled: true });
     }
   );
+
+  app.all('/api/*', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Ruta de API no encontrada.' });
+  });
 
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {

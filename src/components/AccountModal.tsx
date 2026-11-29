@@ -26,8 +26,8 @@ export function AccountModal({
   return (
     <Modal
       titleId="account-modal-title"
-      title="Tu cuenta"
-      subtitle="Administra tu sesión y los datos guardados en tu billetera."
+      title="Configuración de cuenta"
+      subtitle="Administra tu sesión y la configuración de tu billetera."
       maxWidthClass="max-w-md"
       onClose={onClose}
     >
@@ -65,10 +65,10 @@ export function AccountModal({
 
         <div className="border-t border-slate-200/80 pt-5 dark:border-slate-800">
           <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
-            Eliminar cuenta
+            Zona de peligro
           </p>
           <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-            Borra tu cuenta de forma permanente junto con tus presupuestos y todos tus gastos en la base de datos.
+            Elimina permanentemente tu cuenta de autenticación, tu configuración, presupuestos y todos tus gastos guardados.
           </p>
           <button
             type="button"
@@ -77,7 +77,7 @@ export function AccountModal({
             className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50/80 px-4 py-2.5 text-sm font-semibold text-red-700 transition-colors hover:bg-red-100 focus-visible:outline-2 focus-visible:outline-red-600 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300 dark:hover:bg-red-950/80"
           >
             <Trash2 className="h-4 w-4" aria-hidden="true" />
-            <span>Eliminar mi cuenta</span>
+            <span>Eliminar cuenta</span>
           </button>
         </div>
       </div>

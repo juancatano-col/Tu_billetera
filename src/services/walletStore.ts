@@ -3,6 +3,7 @@ import {
   EmailAuthProvider,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
+  signOut,
   type User,
 } from 'firebase/auth';
 import {
@@ -20,7 +21,7 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
+import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
 import {
   MAX_EMAIL_LENGTH,
   normalizeDisplayName,
@@ -308,7 +309,12 @@ export async function deleteEntireAccountDataAndUser(params: {
     const lastSignInMs = user.metadata.lastSignInTime
       ? Date.parse(user.metadata.lastSignInTime)
       : 0;
-    const isStaleSession = !lastSignInMs || Date.now() - lastSignInMs > 4 * 60 * 1000;
+    const sessionAgeMs = Date.now() - lastSignInMs;
+    const isStaleSession =
+      !lastSignInMs ||
+      !Number.isFinite(sessionAgeMs) ||
+      sessionAgeMs < -5_000 ||
+      sessionAgeMs > 60 * 1000;
     if (isStaleSession) {
       await reauthenticateWithPopup(user, googleProvider);
     }
@@ -366,8 +372,31 @@ export async function deleteEntireAccountDataAndUser(params: {
     if (code === 'auth/requires-recent-login' && hasGoogleProvider) {
       await reauthenticateWithPopup(user, googleProvider);
       await deleteUser(user);
-      return;
+    } else {
+      throw error;
     }
-    throw error;
+  }
+
+  // Force complete sign-out and ensure Firebase Auth clears persisted credentials before redirecting
+  try {
+    await signOut(auth);
+  } catch {
+    // Auth user was already deleted
+  }
+  await auth.authStateReady();
+  if (auth.currentUser) {
+    await new Promise<void>((resolve) => {
+      const timeoutId = window.setTimeout(() => {
+        unsubscribe();
+        resolve();
+      }, 2000);
+      const unsubscribe = auth.onAuthStateChanged((nextUser) => {
+        if (!nextUser) {
+          window.clearTimeout(timeoutId);
+          unsubscribe();
+          resolve();
+        }
+      });
+    });
   }
 }

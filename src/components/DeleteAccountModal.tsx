@@ -29,13 +29,13 @@ export function DeleteAccountModal({
     e.preventDefault();
     setError(null);
 
-    if (usesPassword) {
-      if (!password) {
-        setError('Ingresa tu contraseña actual para confirmar la eliminación.');
-        return;
-      }
-    } else if (confirmText.trim().toUpperCase() !== CONFIRM_WORD) {
-      setError(`Escribe ${CONFIRM_WORD} para confirmar que deseas borrar tu cuenta.`);
+    if (confirmText.trim().toUpperCase() !== CONFIRM_WORD) {
+      setError(`Escribe ${CONFIRM_WORD} para confirmar que deseas eliminar tu cuenta y todos tus datos.`);
+      return;
+    }
+
+    if (usesPassword && !password) {
+      setError('Ingresa tu contraseña actual para confirmar la eliminación definitiva.');
       return;
     }
 
@@ -66,7 +66,7 @@ export function DeleteAccountModal({
     <Modal
       titleId="delete-account-modal-title"
       title="¿Eliminar tu cuenta?"
-      subtitle="Esta acción es irreversible."
+      subtitle="Esta acción es irreversible. Se eliminará tu cuenta y todos tus datos."
       maxWidthClass="max-w-md"
       role="alertdialog"
       onClose={isDeleting ? () => {} : onCancel}
@@ -80,26 +80,52 @@ export function DeleteAccountModal({
         <div className="flex items-start gap-3 rounded-xl border border-red-200 bg-red-50/80 p-4 text-sm text-red-900 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200">
           <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
           <div className="space-y-1.5">
-            <p className="font-bold">Se eliminarán todos tus datos de la base de datos:</p>
+            <p className="font-bold">
+              Esta acción es irreversible. Se eliminará tu cuenta y todos tus datos:
+            </p>
             <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-red-800 dark:text-red-300">
-              <li>Tu perfil de cuenta ({user.email ?? 'usuario actual'}).</li>
-              <li>Todos tus presupuestos mensuales configurados.</li>
               <li>
                 {expenseCount === 1
-                  ? 'Tu gasto registrado (1 movimiento).'
-                  : `Todos tus gastos registrados (${expenseCount} movimientos).`}
+                  ? 'Todos tus gastos en Firestore (1 movimiento).'
+                  : `Todos tus gastos en Firestore (${expenseCount} movimientos).`}
+              </li>
+              <li>Toda la configuración y presupuestos mensuales de tu cuenta.</li>
+              <li>
+                Tu cuenta de autenticación ({user.email ?? 'usuario actual'}): no podrás volver a iniciar sesión con ella a menos que crees una cuenta nueva desde cero.
               </li>
             </ul>
           </div>
         </div>
 
-        {usesPassword ? (
+        <div>
+          <label
+            htmlFor="delete-account-confirm-word"
+            className="block text-sm font-semibold text-slate-800 dark:text-slate-200"
+          >
+            Escribe <span className="font-mono font-bold">{CONFIRM_WORD}</span> para confirmar
+          </label>
+          <input
+            id="delete-account-confirm-word"
+            type="text"
+            autoComplete="off"
+            value={confirmText}
+            onChange={(e) => {
+              setConfirmText(e.target.value);
+              if (error) setError(null);
+            }}
+            placeholder={CONFIRM_WORD}
+            data-testid="delete-account-confirm-input"
+            className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-500/20 dark:border-slate-700 dark:bg-[#0F172A] dark:text-slate-100 dark:placeholder:text-slate-500"
+          />
+        </div>
+
+        {usesPassword && (
           <div>
             <label
               htmlFor="delete-account-password"
               className="block text-sm font-semibold text-slate-800 dark:text-slate-200"
             >
-              Ingresa tu contraseña para confirmar
+              Ingresa tu contraseña actual para confirmar
             </label>
             <input
               id="delete-account-password"
@@ -111,26 +137,7 @@ export function DeleteAccountModal({
                 if (error) setError(null);
               }}
               placeholder="Tu contraseña actual"
-              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-500/20 dark:border-slate-700 dark:bg-[#0F172A] dark:text-slate-100 dark:placeholder:text-slate-500"
-            />
-          </div>
-        ) : (
-          <div>
-            <label
-              htmlFor="delete-account-confirm-word"
-              className="block text-sm font-semibold text-slate-800 dark:text-slate-200"
-            >
-              Escribe <span className="font-mono font-bold">{CONFIRM_WORD}</span> para confirmar
-            </label>
-            <input
-              id="delete-account-confirm-word"
-              type="text"
-              value={confirmText}
-              onChange={(e) => {
-                setConfirmText(e.target.value);
-                if (error) setError(null);
-              }}
-              placeholder={CONFIRM_WORD}
+              data-testid="delete-account-password-input"
               className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-500/20 dark:border-slate-700 dark:bg-[#0F172A] dark:text-slate-100 dark:placeholder:text-slate-500"
             />
           </div>

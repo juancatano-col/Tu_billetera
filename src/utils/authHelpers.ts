@@ -165,3 +165,34 @@ export function mapFirebaseAuthError(errorCode: string | undefined): {
       return { message: 'No se pudo completar la operación. Intenta de nuevo.' };
   }
 }
+
+export type AppScreenView =
+  | 'deleting'
+  | 'loading'
+  | 'auth'
+  | 'onboarding'
+  | 'dashboard';
+
+export function resolveAppScreen(params: {
+  authReady: boolean;
+  isDeletingAccount: boolean;
+  hasUser: boolean;
+  profileLoaded: boolean;
+  hasProfile: boolean;
+  onboardingCompleted: boolean;
+}): AppScreenView {
+  if (params.isDeletingAccount && (!params.hasUser || !params.hasProfile)) {
+    return 'deleting';
+  }
+  if (!params.authReady || (params.hasUser && !params.profileLoaded)) {
+    return 'loading';
+  }
+  if (!params.hasUser) {
+    return 'auth';
+  }
+  if (!params.hasProfile || (!params.isDeletingAccount && !params.onboardingCompleted)) {
+    return 'onboarding';
+  }
+  return 'dashboard';
+}
+

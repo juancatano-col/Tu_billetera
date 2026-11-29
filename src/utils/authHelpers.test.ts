@@ -4,6 +4,7 @@ import {
   buildRecentMonthDatasets,
   mapFirebaseAuthError,
   normalizeDisplayName,
+  resolveAppScreen,
   resolveTargetMonthKey,
   sanitizeExpenseTitle,
   validateAuthForm,
@@ -76,3 +77,69 @@ test('sanitizeExpenseTitle and normalizeDisplayName respect blueprint boundaries
   assert.equal(normalizeDisplayName('', 'juan.perez@correo.com'), 'juan.perez');
   assert.equal(normalizeDisplayName('  María López  ', 'maria@correo.com'), 'María López');
 });
+
+test('resolveAppScreen enforces login redirect after account deletion and fresh onboarding for new signup', () => {
+  // While deletion is still in progress and profile or user was cleared, never show onboarding
+  assert.equal(
+    resolveAppScreen({
+      authReady: true,
+      isDeletingAccount: true,
+      hasUser: true,
+      profileLoaded: true,
+      hasProfile: false,
+      onboardingCompleted: false,
+    }),
+    'deleting'
+  );
+  assert.equal(
+    resolveAppScreen({
+      authReady: true,
+      isDeletingAccount: true,
+      hasUser: false,
+      profileLoaded: false,
+      hasProfile: false,
+      onboardingCompleted: false,
+    }),
+    'deleting'
+  );
+
+  // Once deletion + forced Firebase Auth sign-out complete, user lands strictly on login ('auth')
+  assert.equal(
+    resolveAppScreen({
+      authReady: true,
+      isDeletingAccount: false,
+      hasUser: false,
+      profileLoaded: false,
+      hasProfile: false,
+      onboardingCompleted: false,
+    }),
+    'auth'
+  );
+
+  // If a brand new account is created afterwards (same email, fresh UID, no profile doc), starts at onboarding
+  assert.equal(
+    resolveAppScreen({
+      authReady: true,
+      isDeletingAccount: false,
+      hasUser: true,
+      profileLoaded: true,
+      hasProfile: false,
+      onboardingCompleted: false,
+    }),
+    'onboarding'
+  );
+
+  // Existing user with completed onboarding sees dashboard
+  assert.equal(
+    resolveAppScreen({
+      authReady: true,
+      isDeletingAccount: false,
+      hasUser: true,
+      profileLoaded: true,
+      hasProfile: true,
+      onboardingCompleted: true,
+    }),
+    'dashboard'
+  );
+});
+
