@@ -1,12 +1,10 @@
 import { FieldValue } from 'firebase-admin/firestore';
-import { GoogleGenAI, Type, type Content, type FunctionDeclaration } from '@google/genai';
+import { GoogleGenAI, type Content } from '@google/genai';
 import { adminDb } from './firebaseAdmin.ts';
 import { GeminiConfigError } from './assistantEngine.ts';
 import { validateServerGeminiKey } from './geminiKey.ts';
 import {
-  analyzePurchaseViability,
   formatCopOrUsdCurrency,
-  formatSpanishLongDate,
   getCurrentIsoDateInTimeZone,
   parseCurrencyAmount,
   resolveAccountDisplayName,
@@ -84,10 +82,21 @@ export async function handleTelegramWebhook(req: any, res: any): Promise<void> {
 
   try {
     if (text.startsWith('/start')) {
-      await sendTelegramMessage(
-        chatId,
-        '¡Hola! Bienvenido al Asistente IA de *Tu billetera* en Telegram.\n\nPara conectar tu cuenta:\n1. Abre Tu billetera en la web y ve a Configuración de cuenta.\n2. Genera tu código temporal de vinculación.\n3. Escríbeme aquí: `/vincular CODIGO`.'
-      );
+      const linkCheck = await adminDb.collection('telegramLinks').doc(String(chatId)).get();
+      if (linkCheck.exists) {
+        const linkedUserId = linkCheck.data()!.userId;
+        const uDoc = await adminDb.collection('users').doc(linkedUserId).get();
+        const uName = resolveAccountDisplayName(uDoc.data()?.displayName ?? null, null);
+        await sendTelegramMessage(
+          chatId,
+          `¡Hola de nuevo, ${uName || 'usuario'}! Tu cuenta de Tu billetera ya está conectada.\n\nComandos disponibles:\n• /gastos - Ver tus últimos movimientos.\n• /presupuesto - Consultar tu saldo disponible.\n• /desvincular - Desconectar tu cuenta de Telegram.\n• Envíame texto o notas de voz para registrar nuevos gastos.`
+        );
+      } else {
+        await sendTelegramMessage(
+          chatId,
+          '¡Hola! Bienvenido al Asistente IA de *Tu billetera* en Telegram.\n\nPara conectar tu cuenta:\n1. Abre Tu billetera en la web y ve a Configuración de cuenta.\n2. Genera tu código temporal de vinculación.\n3. Escríbeme aquí: `/vincular CODIGO`.\n\nUna vez vinculado, podrás usar comandos como `/gastos`, `/presupuesto` o enviarme notas de voz.'
+        );
+      }
       return;
     }
 
@@ -133,7 +142,17 @@ export async function handleTelegramWebhook(req: any, res: any): Promise<void> {
       console.info(`[Telegram] Successfully linked chat_id: ${chatId} to user_id: ${userId}`);
       await sendTelegramMessage(
         chatId,
-        '¡Cuenta vinculada exitosamente con Tu billetera!\n\nYa puedes enviarme texto o notas de voz con tus gastos (por ejemplo: "Gasté 12000 en café y pan").'
+        '¡Cuenta vinculada exitosamente con Tu billetera!\n\nYa puedes usar `/gastos`, `/presupuesto` o enviarme notas de voz y texto con tus gastos.'
+      );
+      return;
+    }
+
+    if (text.startsWith('/desvincular') || text.startsWith('/desconectar')) {
+      await adminDb.collection('telegramLinks').doc(String(chatId)).delete();
+      chatHistoryStore.delete(chatId);
+      await sendTelegramMessage(
+        chatId,
+        '🔌 Tu cuenta de Telegram ha sido desvinculada exitosamente de Tu billetera. Puedes volver a vincularla cuando desees generando un nuevo código en la app web.'
       );
       return;
     }
@@ -174,6 +193,35 @@ export async function handleTelegramWebhook(req: any, res: any): Promise<void> {
       };
     });
 
+    const referenceIsoDate = getCurrentIsoDateInTimeZone('America/Bogota');
+    const accountName = resolveAccountDisplayName(authDisplayName, null);
+    const currentMonthKey = referenceIsoDate.slice(0, 7);
+
+    if (text.startsWith('/gastos')) {
+      const recentExpenses = [...expenses].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 5);
+      if (recentExpenses.length === 0) {
+        await sendTelegramMessage(chatId, '📋 No tienes gastos registrados todavía en Tu billetera.');
+      } else {
+        const list = recentExpenses
+          .map((e) => `• *${e.title}*: ${formatCopOrUsdCurrency(e.amount)} (${e.date}) [${e.category}]`)
+          .join('\n');
+        await sendTelegramMessage(chatId, `📋 *Tus últimos gastos registrados:*\n\n${list}`);
+      }
+      return;
+    }
+
+    if (text.startsWith('/presupuesto')) {
+      const monthSpent = expenses
+        .filter((e) => e.date.slice(0, 7) === currentMonthKey)
+        .reduce((sum, e) => sum + e.amount, 0);
+      const available = monthlyBudget - monthSpent;
+      await sendTelegramMessage(
+        chatId,
+        `💰 *Estado de tu presupuesto (${currentMonthKey}):*\n\n• Presupuesto mensual: ${formatCopOrUsdCurrency(monthlyBudget)}\n• Gastado este mes: ${formatCopOrUsdCurrency(monthSpent)}\n• *Disponible:* ${formatCopOrUsdCurrency(available)}`
+      );
+      return;
+    }
+
     let messagePrompt = text;
     let audioDataBuffer: Buffer | null = null;
 
@@ -191,10 +239,6 @@ export async function handleTelegramWebhook(req: any, res: any): Promise<void> {
     }
 
     const session = chatHistoryStore.get(chatId) || { turns: [] };
-    const referenceIsoDate = getCurrentIsoDateInTimeZone('America/Bogota');
-    const accountName = resolveAccountDisplayName(authDisplayName, null);
-    const selectedMonthKey = referenceIsoDate.slice(0, 7);
-
     const userParts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
 
     if (audioDataBuffer) {
@@ -240,8 +284,8 @@ export async function handleTelegramWebhook(req: any, res: any): Promise<void> {
 
     const systemInstruction = [
       'Eres el asistente financiero inteligente en Telegram para "Tu billetera". Responde siempre en español claro y amable.',
-      accountName ? `Nombre real de la cuenta: "${accountName}".` : '',
-      `Fecha actual: ${referenceIsoDate}, Mes activo: ${selectedMonthKey}.`,
+      accountName ? `Nombre real de la cuenta: "${accountName}". Saluda o dirígete usando este nombre cuando sea natural.` : '',
+      `Fecha actual: ${referenceIsoDate}, Mes activo: ${currentMonthKey}.`,
       'REGLAS:',
       '1. Si el mensaje no tiene relación con gastos de Tu billetera, responde que no puedes registrarlo ni atender temas ajenos.',
       '2. Para gastos, extrae monto, fecha y descripción con certeza antes de guardar. Si falta algún dato, pregunta sin inventar.',
@@ -249,7 +293,7 @@ export async function handleTelegramWebhook(req: any, res: any): Promise<void> {
     ].join('\n');
 
     const ai = getGemini();
-    let response = await ai.models.generateContent({
+    const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
       contents,
       config: { systemInstruction },
@@ -257,9 +301,6 @@ export async function handleTelegramWebhook(req: any, res: any): Promise<void> {
 
     const replyText = response.text?.trim() || 'Entendido.';
 
-    // Check if assistant text implies registering an expense
-    // Let's do a smart parse or simple regex / keyword check if expense was confirmed or proposed
-    // For robust bot behavior, if user gave amount, description, date (or implied today), save it as an expense directly!
     const lowerText = (messagePrompt || '').toLowerCase();
     const amountMatch = lowerText.match(/\b(\d{1,3}(?:[.,]\d{3})*|\d+)\b/);
 
