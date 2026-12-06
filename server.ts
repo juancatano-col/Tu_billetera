@@ -11,6 +11,10 @@ import {
   processAssistantChat,
   type EphemeralChatTurn,
 } from './server/assistantEngine.ts';
+import {
+  buildAllowedCorsOrigins,
+  createStrictApiCorsMiddleware,
+} from './server/cors.ts';
 import { getFirebaseProjectId } from './server/firestoreRest.ts';
 import {
   validateBase64MediaPayload,
@@ -63,8 +67,16 @@ async function requireFirebaseAuth(
 }
 
 async function startServer(): Promise<void> {
+  const isProd = process.env.NODE_ENV === 'production';
+  const allowedCorsOrigins = buildAllowedCorsOrigins({
+    appUrl: process.env.APP_URL,
+    extraOriginsCsv: process.env.ALLOWED_CORS_ORIGINS,
+    isProd,
+  });
+
   const app = express();
   app.set('trust proxy', 1);
+  app.use('/api', createStrictApiCorsMiddleware(allowedCorsOrigins));
   app.use(express.json({ limit: '10mb' }));
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
     if (
@@ -265,7 +277,6 @@ async function startServer(): Promise<void> {
     res.status(404).json({ error: 'Ruta de API no encontrada.' });
   });
 
-  const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

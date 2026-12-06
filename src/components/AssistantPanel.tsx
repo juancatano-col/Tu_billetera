@@ -26,6 +26,7 @@ import {
   resolveAccountDisplayName,
   type AssistantMediaKind,
 } from '../utils/assistantLogic';
+import { buildApiUrl } from '../utils/authHelpers';
 import { CATEGORIES, type CategoryId, type Expense } from '../utils/budget';
 
 interface PendingProposal {
@@ -597,7 +598,11 @@ export function AssistantPanel({
       const timeZone =
         Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Bogota';
 
-      const response = await fetch('/api/assistant/chat', {
+      const apiChatUrl = buildApiUrl('/api/assistant/chat', {
+        envApiBaseUrl: import.meta.env.VITE_API_BASE_URL,
+        hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+      });
+      const response = await fetch(apiChatUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -655,9 +660,11 @@ export function AssistantPanel({
           role: 'assistant',
           isError: true,
           text:
-            error instanceof Error
-              ? error.message
-              : 'No fue posible consultar la información en este momento.',
+            error instanceof TypeError
+              ? 'No pudimos conectar con el servidor del asistente. Verifica tu conexión o intenta de nuevo.'
+              : error instanceof Error
+                ? error.message
+                : 'No fue posible consultar la información en este momento.',
         },
       ]);
     } finally {
@@ -672,7 +679,11 @@ export function AssistantPanel({
 
     try {
       const idToken = await user.getIdToken();
-      const response = await fetch('/api/assistant/confirm-expense', {
+      const apiConfirmUrl = buildApiUrl('/api/assistant/confirm-expense', {
+        envApiBaseUrl: import.meta.env.VITE_API_BASE_URL,
+        hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+      });
+      const response = await fetch(apiConfirmUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -719,9 +730,11 @@ export function AssistantPanel({
           role: 'assistant',
           isError: true,
           text:
-            error instanceof Error
-              ? error.message
-              : 'No fue posible guardar el gasto.',
+            error instanceof TypeError
+              ? 'No pudimos conectar con el servidor para guardar el gasto. Verifica tu conexión o intenta de nuevo.'
+              : error instanceof Error
+                ? error.message
+                : 'No fue posible guardar el gasto.',
         },
       ]);
     } finally {
@@ -744,7 +757,11 @@ export function AssistantPanel({
 
     try {
       const idToken = await user.getIdToken();
-      await fetch('/api/assistant/cancel-expense', {
+      const apiCancelUrl = buildApiUrl('/api/assistant/cancel-expense', {
+        envApiBaseUrl: import.meta.env.VITE_API_BASE_URL,
+        hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+      });
+      await fetch(apiCancelUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

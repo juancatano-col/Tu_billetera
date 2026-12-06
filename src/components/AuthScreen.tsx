@@ -70,7 +70,11 @@ export function AuthScreen({
     password?: string;
     confirmPassword?: string;
   }>({});
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<{
+    message: string;
+    needsEmailProviderEnable?: boolean;
+    needsAuthorizedDomain?: boolean;
+  } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGooglePending, setIsGooglePending] = useState(false);
 
@@ -111,7 +115,7 @@ export function AuthScreen({
         typeof error === 'object' && error !== null && 'code' in error
           ? String((error as { code?: unknown }).code)
           : undefined;
-      setAuthError(mapFirebaseAuthError(code).message);
+      setAuthError(mapFirebaseAuthError(code));
     } finally {
       setIsSubmitting(false);
     }
@@ -129,13 +133,17 @@ export function AuthScreen({
         typeof error === 'object' && error !== null && 'code' in error
           ? String((error as { code?: unknown }).code)
           : undefined;
-      setAuthError(mapFirebaseAuthError(code).message);
+      setAuthError(mapFirebaseAuthError(code));
     } finally {
       setIsGooglePending(false);
     }
   };
 
   const isBusy = isSubmitting || isGooglePending;
+  const currentHost =
+    typeof window !== 'undefined' && window.location.hostname
+      ? window.location.hostname
+      : 'juancatano-col.github.io';
 
   return (
     <div className="min-h-screen bg-[#F4F7FE] text-[#0F172A] transition-colors dark:bg-[#0B1120] dark:text-slate-100">
@@ -313,7 +321,37 @@ export function AuthScreen({
                   className="mb-4 flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
                 >
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>{authError}</span>
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <p>{authError.message}</p>
+                    {authError.needsEmailProviderEnable && (
+                      <div className="space-y-2 border-t border-red-200/70 pt-2 text-xs text-red-900/90 dark:border-red-900/50 dark:text-red-200/90">
+                        <p className="font-semibold">Cómo habilitarlo en Firebase Console:</p>
+                        <ol className="list-inside list-decimal space-y-0.5">
+                          <li>Abre Authentication → Sign-in method en tu proyecto.</li>
+                          <li>Activa Correo electrónico/Contraseña y guarda los cambios.</li>
+                        </ol>
+                        <button
+                          type="button"
+                          onClick={handleGoogleSignIn}
+                          disabled={isBusy}
+                          data-testid="auth-error-google-fallback"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 dark:border-red-800/70 dark:bg-[#0F172A] dark:text-slate-100 dark:hover:bg-slate-800"
+                        >
+                          <GoogleIcon />
+                          <span>Entrar con Google mientras tanto</span>
+                        </button>
+                      </div>
+                    )}
+                    {authError.needsAuthorizedDomain && (
+                      <div className="space-y-1 border-t border-red-200/70 pt-2 text-xs text-red-900/90 dark:border-red-900/50 dark:text-red-200/90">
+                        <p className="font-semibold">Cómo autorizar este dominio:</p>
+                        <p>
+                          En Firebase Console ve a Authentication → Settings → Authorized domains y agrega{' '}
+                          <span className="font-mono font-semibold">{currentHost}</span>.
+                        </p>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 

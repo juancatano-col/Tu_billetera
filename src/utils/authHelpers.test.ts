@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildApiUrl,
   buildRecentMonthDatasets,
   mapFirebaseAuthError,
   normalizeDisplayName,
+  PUBLIC_ASSISTANT_SERVER_ORIGIN,
+  resolveApiBaseUrl,
   resolveAppScreen,
   resolveTargetMonthKey,
   sanitizeExpenseTitle,
@@ -54,6 +57,40 @@ test('mapFirebaseAuthError returns clear Spanish guidance', () => {
   const opNotAllowed = mapFirebaseAuthError('auth/operation-not-allowed');
   assert.equal(opNotAllowed.needsEmailProviderEnable, true);
   assert.match(opNotAllowed.message, /Firebase Console/i);
+  const unauthorizedDomain = mapFirebaseAuthError('auth/unauthorized-domain');
+  assert.equal(unauthorizedDomain.needsAuthorizedDomain, true);
+  assert.match(unauthorizedDomain.message, /Authorized domains/i);
+});
+
+test('resolveApiBaseUrl and buildApiUrl route GitHub Pages to public backend and keep Cloud Run same-origin', () => {
+  assert.equal(
+    resolveApiBaseUrl({ hostname: 'juancatano-col.github.io' }),
+    PUBLIC_ASSISTANT_SERVER_ORIGIN
+  );
+  assert.equal(
+    buildApiUrl('/api/assistant/chat', { hostname: 'juancatano-col.github.io' }),
+    `${PUBLIC_ASSISTANT_SERVER_ORIGIN}/api/assistant/chat`
+  );
+  assert.equal(
+    buildApiUrl('/api/assistant/chat', {
+      hostname: 'ais-pre-6qyz3q6c4iith7nmvpoysg-894714361479.us-east1.run.app',
+    }),
+    '/api/assistant/chat'
+  );
+  assert.equal(
+    buildApiUrl('/api/assistant/chat', {
+      envApiBaseUrl: 'https://custom.example.com/subpath',
+      hostname: 'localhost',
+    }),
+    'https://custom.example.com/api/assistant/chat'
+  );
+  assert.equal(
+    buildApiUrl('/api/assistant/chat', {
+      envApiBaseUrl: 'javascript:alert(1)',
+      hostname: 'localhost',
+    }),
+    '/api/assistant/chat'
+  );
 });
 
 test('buildRecentMonthDatasets builds 3 chronological descending months from reference date', () => {

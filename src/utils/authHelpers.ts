@@ -133,6 +133,7 @@ export function validateAuthForm(input: {
 export function mapFirebaseAuthError(errorCode: string | undefined): {
   message: string;
   needsEmailProviderEnable?: boolean;
+  needsAuthorizedDomain?: boolean;
 } {
   switch (errorCode) {
     case 'auth/invalid-credential':
@@ -149,8 +150,16 @@ export function mapFirebaseAuthError(errorCode: string | undefined): {
       return { message: 'Demasiados intentos seguidos. Espera un momento antes de volver a intentar.' };
     case 'auth/popup-closed-by-user':
       return { message: 'Cerraste la ventana de Google antes de completar el acceso.' };
+    case 'auth/cancelled-popup-request':
+      return { message: 'Ya hay una ventana de Google abierta. Complétala o intenta de nuevo.' };
     case 'auth/popup-blocked':
       return { message: 'El navegador bloqueó la ventana de Google. Permite las ventanas emergentes e intenta de nuevo.' };
+    case 'auth/unauthorized-domain':
+      return {
+        message:
+          'Este dominio aún no está autorizado en Firebase Console (Authentication → Settings → Authorized domains). Agrégalo para habilitar el acceso.',
+        needsAuthorizedDomain: true,
+      };
     case 'auth/network-request-failed':
       return { message: 'No pudimos conectar con el servicio de acceso. Revisa tu conexión.' };
     case 'auth/requires-recent-login':
@@ -164,6 +173,45 @@ export function mapFirebaseAuthError(errorCode: string | undefined): {
     default:
       return { message: 'No se pudo completar la operación. Intenta de nuevo.' };
   }
+}
+
+export const PUBLIC_ASSISTANT_SERVER_ORIGIN =
+  'https://ais-pre-6qyz3q6c4iith7nmvpoysg-894714361479.us-east1.run.app';
+
+export function resolveApiBaseUrl(options?: {
+  envApiBaseUrl?: string;
+  hostname?: string;
+}): string {
+  const rawEnv = options?.envApiBaseUrl?.trim() ?? '';
+  if (rawEnv) {
+    try {
+      const parsed = new URL(rawEnv);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.origin;
+      }
+    } catch {
+      // Ignore malformed env URL and fall back safely
+    }
+  }
+
+  const host = (options?.hostname ?? '').trim().toLowerCase();
+  if (host === 'juancatano-col.github.io' || host.endsWith('.github.io')) {
+    return PUBLIC_ASSISTANT_SERVER_ORIGIN;
+  }
+
+  return '';
+}
+
+export function buildApiUrl(
+  routePath: string,
+  options?: {
+    envApiBaseUrl?: string;
+    hostname?: string;
+  }
+): string {
+  const normalizedPath = routePath.startsWith('/') ? routePath : `/${routePath}`;
+  const base = resolveApiBaseUrl(options);
+  return `${base}${normalizedPath}`;
 }
 
 export type AppScreenView =
