@@ -27,6 +27,7 @@ import {
   fetchAuthenticatedUserWallet,
   type ServerUserWalletData,
 } from './firestoreRest.ts';
+import { validateServerGeminiKey } from './geminiKey.ts';
 
 export interface EphemeralChatTurn {
   role: 'user' | 'assistant';
@@ -70,14 +71,21 @@ function pruneExpiredState(nowMs = Date.now()): void {
 }
 
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
+  const validation = validateServerGeminiKey(process.env.PLATZI_GEMINI_API_KEY);
+  if (!validation.valid) {
+    const reasonDetail =
+      validation.reason === 'missing'
+        ? 'falta o está vacía'
+        : 'parece un valor de ejemplo o placeholder';
+    console.error(
+      `[Tu billetera] Error de configuración: PLATZI_GEMINI_API_KEY ${reasonDetail}. No se realizó ninguna llamada a Gemini.`
+    );
     throw new GeminiConfigError(
-      'El servicio de asistente requiere configurar GEMINI_API_KEY en los secretos del servidor.'
+      'El servicio de asistente no está disponible en este momento por configuración del servidor.'
     );
   }
   return new GoogleGenAI({
-    apiKey,
+    apiKey: validation.apiKey,
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
@@ -334,7 +342,6 @@ export async function processAssistantChat(params: {
     media = null,
   } = params;
 
-  const ai = getGeminiClient();
   const wallet = await fetchAuthenticatedUserWallet(uid, idToken);
   const referenceIsoDate = getCurrentIsoDateInTimeZone(timeZone);
   const accountName = resolveAccountDisplayName(
@@ -358,7 +365,8 @@ export async function processAssistantChat(params: {
   > = [];
 
   if (media?.kind === 'audio') {
-    const transcriptionResponse = await ai.models.generateContent({
+    const aiForAudio = getGeminiClient();
+    const transcriptionResponse = await aiForAudio.models.generateContent({
       model: 'gemini-3.5-transcribe',
       contents: {
         parts: [
@@ -426,6 +434,7 @@ export async function processAssistantChat(params: {
   });
 
   const tools = [{ functionDeclarations: TOOL_DECLARATIONS }];
+  const ai = getGeminiClient();
 
   let currentResponse = await ai.models.generateContent({
     model: 'gemini-4-hydrogen',

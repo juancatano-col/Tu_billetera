@@ -2,8 +2,8 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { getApp, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
+import { adminAuth, adminDb } from './server/firebaseAdmin.ts';
+import { handleTelegramWebhook } from './server/telegramService.ts';
 import {
   cancelPendingExpenseDirect,
   confirmPendingExpenseDirect,
@@ -15,19 +15,12 @@ import {
   buildAllowedCorsOrigins,
   createStrictApiCorsMiddleware,
 } from './server/cors.ts';
-import { getFirebaseProjectId } from './server/firestoreRest.ts';
 import {
   validateBase64MediaPayload,
   type ValidatedMediaAttachment,
 } from './src/utils/assistantLogic.ts';
 
-const projectId = getFirebaseProjectId();
-const adminApp = getApps().length
-  ? getApp()
-  : initializeApp({
-      projectId,
-    });
-const adminAuth = getAuth(adminApp);
+const adminApp = adminAuth.app;
 
 interface AuthenticatedRequest extends Request {
   verifiedUid?: string;
@@ -94,11 +87,11 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true });
+    res.json({ ok: true, status: 'ok' });
   });
 
   app.post(
-    '/api/assistant/chat',
+    '/api/chat',
     requireFirebaseAuth,
     async (req: AuthenticatedRequest, res: Response) => {
       try {
@@ -110,6 +103,43 @@ async function startServer(): Promise<void> {
         }
 
         const body = (req.body ?? {}) as Record<string, unknown>;
+        const action = typeof body.action === 'string' ? body.action.trim() : 'chat';
+
+        if (action === 'cancel') {
+          const proposalId = typeof body.proposalId === 'string' ? body.proposalId.trim() : '';
+          if (proposalId) {
+            cancelPendingExpenseDirect(uid, proposalId);
+          }
+          res.json({ cancelled: true });
+          return;
+        }
+
+        if (action === 'confirm') {
+          const proposalId = typeof body.proposalId === 'string' ? body.proposalId.trim() : '';
+          if (!proposalId) {
+            res.status(400).json({ error: 'Falta el identificador del movimiento a confirmar.' });
+            return;
+          }
+          const explicitOverBudgetConfirmed = Boolean(body.explicitOverBudgetConfirmed);
+          try {
+            const result = await confirmPendingExpenseDirect({
+              uid,
+              idToken,
+              authDisplayName: req.verifiedDisplayName ?? null,
+              proposalId,
+              explicitOverBudgetConfirmed,
+            });
+            res.json(result);
+          } catch (confirmError) {
+            const message =
+              confirmError instanceof Error
+                ? confirmError.message
+                : 'No fue posible guardar el movimiento.';
+            res.status(400).json({ error: message });
+          }
+          return;
+        }
+
         const rawMessage = typeof body.message === 'string' ? body.message.trim() : '';
 
         let validatedMedia: ValidatedMediaAttachment | null = null;
@@ -193,16 +223,18 @@ async function startServer(): Promise<void> {
         }
         const rawMessage =
           error instanceof Error ? error.message : 'Error desconocido en el asistente.';
-        console.error('Assistant chat error:', rawMessage);
-
         if (/API_KEY_INVALID|PERMISSION_DENIED|API key not valid/i.test(rawMessage)) {
+          console.error(
+            '[Tu billetera] Error de autenticación con Gemini usando PLATZI_GEMINI_API_KEY.'
+          );
           res.status(503).json({
             error:
-              'La clave GEMINI_API_KEY configurada en el servidor no es válida o no tiene permisos. Verifica Settings > Secrets.',
+              'La clave de IA configurada en el servidor no es válida o no tiene permisos. Verifica los Secrets del servidor.',
           });
           return;
         }
         if (/RESOURCE_EXHAUSTED|429|quota/i.test(rawMessage)) {
+          console.error('[Tu billetera] Límite de cuota alcanzado al consultar Gemini.');
           res.status(429).json({
             error:
               'Se alcanzó temporalmente el límite de consultas de Gemini. Intenta nuevamente en unos segundos.',
@@ -210,6 +242,7 @@ async function startServer(): Promise<void> {
           return;
         }
 
+        console.error('[Tu billetera] Error al procesar /api/chat:', rawMessage);
         res.status(500).json({
           error:
             'No fue posible procesar tu solicitud en este momento. Verifica tu conexión o intenta de nuevo.',
@@ -218,60 +251,57 @@ async function startServer(): Promise<void> {
     }
   );
 
-  app.post(
-    '/api/assistant/confirm-expense',
-    requireFirebaseAuth,
-    async (req: AuthenticatedRequest, res: Response) => {
-      try {
-        const uid = req.verifiedUid;
-        const idToken = req.bearerToken;
-        if (!uid || !idToken) {
-          res.status(401).json({ error: 'Sesión no autorizada.' });
-          return;
-        }
+  app.post('/api/webhook/telegram', handleTelegramWebhook);
 
-        const body = (req.body ?? {}) as Record<string, unknown>;
-        const proposalId = typeof body.proposalId === 'string' ? body.proposalId.trim() : '';
-        if (!proposalId) {
-          res.status(400).json({ error: 'Falta el identificador del movimiento a confirmar.' });
-          return;
-        }
-
-        const explicitOverBudgetConfirmed = Boolean(body.explicitOverBudgetConfirmed);
-        const result = await confirmPendingExpenseDirect({
-          uid,
-          idToken,
-          authDisplayName: req.verifiedDisplayName ?? null,
-          proposalId,
-          explicitOverBudgetConfirmed,
-        });
-
-        res.json(result);
-      } catch (error) {
-        const message =
-          error instanceof Error ? error.message : 'No fue posible guardar el movimiento.';
-        res.status(400).json({ error: message });
-      }
+  app.post('/api/telegram/generate-code', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const uid = req.verifiedUid!;
+      const code = 'TB' + Math.random().toString(36).slice(2, 6).toUpperCase();
+      const expiresAt = Date.now() + 15 * 60 * 1000; // 15 minutes
+      await adminDb.collection('telegramLinkCodes').doc(code).set({
+        code,
+        userId: uid,
+        expiresAt,
+        used: false,
+      });
+      res.json({ code, expiresAt });
+    } catch (err) {
+      console.error('[Telegram] Error generating link code:', err);
+      res.status(500).json({ error: 'No se pudo generar el código de vinculación.' });
     }
-  );
+  });
 
-  app.post(
-    '/api/assistant/cancel-expense',
-    requireFirebaseAuth,
-    (req: AuthenticatedRequest, res: Response) => {
-      const uid = req.verifiedUid;
-      if (!uid) {
-        res.status(401).json({ error: 'Sesión no autorizada.' });
-        return;
+  app.get('/api/telegram/status', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const uid = req.verifiedUid!;
+      const snapshot = await adminDb.collection('telegramLinks').where('userId', '==', uid).get();
+      if (snapshot.empty) {
+        res.json({ linked: false });
+      } else {
+        const data = snapshot.docs[0].data();
+        res.json({ linked: true, chatId: data.chat_id, linkedAt: data.linkedAt });
       }
-      const body = (req.body ?? {}) as Record<string, unknown>;
-      const proposalId = typeof body.proposalId === 'string' ? body.proposalId.trim() : '';
-      if (proposalId) {
-        cancelPendingExpenseDirect(uid, proposalId);
-      }
-      res.json({ cancelled: true });
+    } catch (err) {
+      console.error('[Telegram] Error getting link status:', err);
+      res.status(500).json({ error: 'No se pudo obtener el estado de vinculación.' });
     }
-  );
+  });
+
+  app.post('/api/telegram/unlink', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const uid = req.verifiedUid!;
+      const snapshot = await adminDb.collection('telegramLinks').where('userId', '==', uid).get();
+      const batch = adminDb.batch();
+      for (const docSnap of snapshot.docs) {
+        batch.delete(docSnap.ref);
+      }
+      await batch.commit();
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('[Telegram] Error unlinking account:', err);
+      res.status(500).json({ error: 'No se pudo desvincular la cuenta.' });
+    }
+  });
 
   app.all('/api/*', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'Ruta de API no encontrada.' });
@@ -286,8 +316,16 @@ async function startServer(): Promise<void> {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.use('/Tu_billetera', express.static(distDir, { index: false }));
+    app.use(express.static(distDir, { index: false }));
+    app.get('*', (req, res) => {
+      if (
+        req.path.startsWith('/Tu_billetera/assets/') ||
+        req.path.startsWith('/assets/')
+      ) {
+        res.status(404).send('Asset not found.');
+        return;
+      }
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
         res.sendFile(indexFile);

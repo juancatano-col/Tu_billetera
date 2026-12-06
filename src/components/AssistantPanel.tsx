@@ -598,7 +598,7 @@ export function AssistantPanel({
       const timeZone =
         Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Bogota';
 
-      const apiChatUrl = buildApiUrl('/api/assistant/chat', {
+      const apiChatUrl = buildApiUrl('/api/chat', {
         envApiBaseUrl: import.meta.env.VITE_API_BASE_URL,
         hostname: typeof window !== 'undefined' ? window.location.hostname : '',
       });
@@ -609,6 +609,7 @@ export function AssistantPanel({
           Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
+          action: 'chat',
           message: trimmed,
           history: nextHistory,
           selectedMonthKey,
@@ -679,17 +680,18 @@ export function AssistantPanel({
 
     try {
       const idToken = await user.getIdToken();
-      const apiConfirmUrl = buildApiUrl('/api/assistant/confirm-expense', {
+      const apiChatUrl = buildApiUrl('/api/chat', {
         envApiBaseUrl: import.meta.env.VITE_API_BASE_URL,
         hostname: typeof window !== 'undefined' ? window.location.hostname : '',
       });
-      const response = await fetch(apiConfirmUrl, {
+      const response = await fetch(apiChatUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
+          action: 'confirm',
           proposalId: pendingProposal.proposalId,
           explicitOverBudgetConfirmed: pendingProposal.needsOverBudgetConfirmation,
         }),
@@ -757,17 +759,20 @@ export function AssistantPanel({
 
     try {
       const idToken = await user.getIdToken();
-      const apiCancelUrl = buildApiUrl('/api/assistant/cancel-expense', {
+      const apiChatUrl = buildApiUrl('/api/chat', {
         envApiBaseUrl: import.meta.env.VITE_API_BASE_URL,
         hostname: typeof window !== 'undefined' ? window.location.hostname : '',
       });
-      await fetch(apiCancelUrl, {
+      await fetch(apiChatUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
-        body: JSON.stringify({ proposalId: cancelledId }),
+        body: JSON.stringify({
+          action: 'cancel',
+          proposalId: cancelledId,
+        }),
       });
     } catch {
       // Ignore cleanup failures

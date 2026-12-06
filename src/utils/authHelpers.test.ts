@@ -68,28 +68,28 @@ test('resolveApiBaseUrl and buildApiUrl route GitHub Pages to public backend and
     PUBLIC_ASSISTANT_SERVER_ORIGIN
   );
   assert.equal(
-    buildApiUrl('/api/assistant/chat', { hostname: 'juancatano-col.github.io' }),
-    `${PUBLIC_ASSISTANT_SERVER_ORIGIN}/api/assistant/chat`
+    buildApiUrl('/api/chat', { hostname: 'juancatano-col.github.io' }),
+    `${PUBLIC_ASSISTANT_SERVER_ORIGIN}/api/chat`
   );
   assert.equal(
-    buildApiUrl('/api/assistant/chat', {
+    buildApiUrl('/api/chat', {
       hostname: 'ais-pre-6qyz3q6c4iith7nmvpoysg-894714361479.us-east1.run.app',
     }),
-    '/api/assistant/chat'
+    '/api/chat'
   );
   assert.equal(
-    buildApiUrl('/api/assistant/chat', {
+    buildApiUrl('/api/chat', {
       envApiBaseUrl: 'https://custom.example.com/subpath',
       hostname: 'localhost',
     }),
-    'https://custom.example.com/api/assistant/chat'
+    'https://custom.example.com/api/chat'
   );
   assert.equal(
-    buildApiUrl('/api/assistant/chat', {
+    buildApiUrl('/api/chat', {
       envApiBaseUrl: 'javascript:alert(1)',
       hostname: 'localhost',
     }),
-    '/api/assistant/chat'
+    '/api/chat'
   );
 });
 

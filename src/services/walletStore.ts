@@ -178,6 +178,12 @@ export async function completeFirstTimeOnboarding(params: {
       updatedAt: nowTs,
     });
 
+    batch.set(doc(db, 'users', uid, 'settings', 'app_config'), {
+      uid,
+      monthlyBudget: safeBudget,
+      updatedAt: nowTs,
+    });
+
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -194,21 +200,33 @@ export async function saveMonthlyBudget(params: {
   const safeAmount = Math.max(1, Math.min(100_000_000, Math.round(amount)));
   const path = `users/${uid}/budgets/${monthKey}`;
   const ref = doc(db, 'users', uid, 'budgets', monthKey);
+  const appConfigRef = doc(db, 'users', uid, 'settings', 'app_config');
 
   try {
+    const batch = writeBatch(db);
     if (hasExistingBudgetDoc) {
-      await updateDoc(ref, {
+      batch.update(ref, {
         amount: safeAmount,
         updatedAt: serverTimestamp(),
       });
     } else {
-      await setDoc(ref, {
+      batch.set(ref, {
         uid,
         monthKey,
         amount: safeAmount,
         updatedAt: serverTimestamp(),
       });
     }
+    batch.set(
+      appConfigRef,
+      {
+        uid,
+        monthlyBudget: safeAmount,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(
       error,
