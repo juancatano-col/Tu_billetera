@@ -218,5 +218,15 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(expenseId);
       }
     }
+
+    match /telegramLinkCodes/{code} {
+      allow read: if false;
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.used == false;
+      allow update, delete: if isSignedIn()
+        && resource.data.userId == request.auth.uid;
+    }
   }
 }
+

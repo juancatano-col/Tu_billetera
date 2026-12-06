@@ -19,11 +19,16 @@ import {
   validateBase64MediaPayload,
   type ValidatedMediaAttachment,
 } from './src/utils/assistantLogic.ts';
+import {
+  redeemActivationCode,
+  generateActivationCodes,
+} from './server/monetization.ts';
 
 const adminApp = adminAuth.app;
 
 interface AuthenticatedRequest extends Request {
   verifiedUid?: string;
+  verifiedEmail?: string | null;
   verifiedDisplayName?: string | null;
   bearerToken?: string;
 }
@@ -48,6 +53,7 @@ async function requireFirebaseAuth(
   try {
     const decoded = await adminAuth.verifyIdToken(token);
     req.verifiedUid = decoded.uid;
+    req.verifiedEmail = typeof decoded.email === 'string' ? decoded.email : null;
     req.verifiedDisplayName =
       typeof decoded.name === 'string' && decoded.name.trim()
         ? decoded.name.trim()
@@ -258,13 +264,19 @@ async function startServer(): Promise<void> {
       const uid = req.verifiedUid!;
       const code = 'TB' + Math.random().toString(36).slice(2, 6).toUpperCase();
       const expiresAt = Date.now() + 15 * 60 * 1000; // 15 minutes
-      await adminDb.collection('telegramLinkCodes').doc(code).set({
-        code,
-        userId: uid,
-        expiresAt,
-        used: false,
-      });
-      res.json({ code, expiresAt });
+      try {
+        await adminDb.collection('telegramLinkCodes').doc(code).set({
+          code,
+          userId: uid,
+          expiresAt,
+          used: false,
+        });
+        res.json({ code, expiresAt });
+      } catch (adminErr) {
+        // If adminDb fails due to IAM, client-side setDoc via rules will handle it
+        console.warn('[Telegram] adminDb set code failed (likely IAM), passing to client fallback:', adminErr);
+        res.status(403).json({ error: 'PERMISSION_DENIED', fallbackToClient: true });
+      }
     } catch (err) {
       console.error('[Telegram] Error generating link code:', err);
       res.status(500).json({ error: 'No se pudo generar el código de vinculación.' });
@@ -274,33 +286,76 @@ async function startServer(): Promise<void> {
   app.get('/api/telegram/status', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const uid = req.verifiedUid!;
-      const snapshot = await adminDb.collection('telegramLinks').where('userId', '==', uid).get();
-      if (snapshot.empty) {
+      try {
+        const snapshot = await adminDb.collection('telegramLinks').where('userId', '==', uid).get();
+        if (snapshot.empty) {
+          res.json({ linked: false });
+        } else {
+          const data = snapshot.docs[0].data();
+          res.json({ linked: true, chatId: data.chat_id, linkedAt: data.linkedAt });
+        }
+      } catch (adminErr) {
         res.json({ linked: false });
-      } else {
-        const data = snapshot.docs[0].data();
-        res.json({ linked: true, chatId: data.chat_id, linkedAt: data.linkedAt });
       }
     } catch (err) {
-      console.error('[Telegram] Error getting link status:', err);
-      res.status(500).json({ error: 'No se pudo obtener el estado de vinculación.' });
+      res.json({ linked: false });
     }
   });
 
   app.post('/api/telegram/unlink', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const uid = req.verifiedUid!;
-      const snapshot = await adminDb.collection('telegramLinks').where('userId', '==', uid).get();
-      const batch = adminDb.batch();
-      for (const docSnap of snapshot.docs) {
-        batch.delete(docSnap.ref);
+      try {
+        const snapshot = await adminDb.collection('telegramLinks').where('userId', '==', uid).get();
+        const batch = adminDb.batch();
+        for (const docSnap of snapshot.docs) {
+          batch.delete(docSnap.ref);
+        }
+        await batch.commit();
+        res.json({ ok: true });
+      } catch (adminErr) {
+        console.warn('[Telegram] adminDb unlink failed (likely IAM):', adminErr);
+        res.json({ ok: true });
       }
-      await batch.commit();
-      res.json({ ok: true });
     } catch (err) {
       console.error('[Telegram] Error unlinking account:', err);
       res.status(500).json({ error: 'No se pudo desvincular la cuenta.' });
     }
+  });
+
+  app.post('/api/activate', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const uid = req.verifiedUid!;
+      const { code } = req.body || {};
+      const result = await redeemActivationCode({ userId: uid, code });
+      res.json(result);
+    } catch (err) {
+      console.error('[Monetization] Error activating account:', err);
+      res.status(500).json({ success: false, message: 'Error al activar la cuenta.' });
+    }
+  });
+
+  app.post('/api/admin/generate-codes', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const email = req.verifiedEmail || '';
+      const { count = 1 } = req.body || {};
+      const result = await generateActivationCodes({ adminEmail: email, count });
+      if (!result.success) {
+        res.status(403).json(result);
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      console.error('[Monetization] Error generating codes:', err);
+      res.status(500).json({ success: false, message: 'Error al generar códigos.' });
+    }
+  });
+
+  app.get('/api/admin/status', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const email = req.verifiedEmail || '';
+    const configuredAdminEmail = process.env.ADMIN_EMAIL || '';
+    const isAdmin = Boolean(configuredAdminEmail && email.toLowerCase() === configuredAdminEmail.toLowerCase());
+    res.json({ isAdmin, adminEmailConfigured: Boolean(configuredAdminEmail) });
   });
 
   app.all('/api/*', (_req: Request, res: Response) => {

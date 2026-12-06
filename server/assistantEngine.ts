@@ -28,6 +28,7 @@ import {
   type ServerUserWalletData,
 } from './firestoreRest.ts';
 import { validateServerGeminiKey } from './geminiKey.ts';
+import { checkAndIncrementAiUsage, MONETIZATION_BLOCK_MESSAGE } from './monetization.ts';
 
 export interface EphemeralChatTurn {
   role: 'user' | 'assistant';
@@ -329,6 +330,16 @@ export async function processAssistantChat(params: {
   transcript?: string | null;
 }> {
   pruneExpiredState();
+
+  const usageCheck = await checkAndIncrementAiUsage(params.uid);
+  if (!usageCheck.allowed) {
+    return {
+      reply: usageCheck.message ?? MONETIZATION_BLOCK_MESSAGE,
+      pendingProposal: null,
+      registeredExpense: null,
+      transcript: null,
+    };
+  }
 
   const {
     uid,

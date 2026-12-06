@@ -10,6 +10,7 @@ import {
   resolveAccountDisplayName,
 } from '../src/utils/assistantLogic.ts';
 import type { CategoryId, Expense } from '../src/utils/budget.ts';
+import { checkAndIncrementAiUsage, TELEGRAM_MONETIZATION_BLOCK_MESSAGE } from './monetization.ts';
 
 const chatHistoryStore = new Map<
   number,
@@ -219,6 +220,12 @@ export async function handleTelegramWebhook(req: any, res: any): Promise<void> {
         chatId,
         `💰 *Estado de tu presupuesto (${currentMonthKey}):*\n\n• Presupuesto mensual: ${formatCopOrUsdCurrency(monthlyBudget)}\n• Gastado este mes: ${formatCopOrUsdCurrency(monthSpent)}\n• *Disponible:* ${formatCopOrUsdCurrency(available)}`
       );
+      return;
+    }
+
+    const usageCheck = await checkAndIncrementAiUsage(userId);
+    if (!usageCheck.allowed) {
+      await sendTelegramMessage(chatId, TELEGRAM_MONETIZATION_BLOCK_MESSAGE);
       return;
     }
 
